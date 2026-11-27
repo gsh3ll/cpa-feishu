@@ -1,0 +1,9 @@
+bin/
+plugins/
+*.dylib
+*.so
+*.dll
+*.h
+cpa-feishu-state.json
+cpa-feishu-state.json.*
+.DS_Store

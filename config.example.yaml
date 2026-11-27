@@ -1,0 +1,60 @@
+# 把下面这段合并进 CLIProxyAPI 的 config.yaml
+plugins:
+  enabled: true
+  dir: "plugins"
+  configs:
+    cpa-feishu:
+      enabled: true
+      priority: 10
+
+      # 飞书自定义机器人 Webhook。
+      # 群设置 -> 群机器人 -> 添加机器人 -> 自定义机器人 -> 复制 Webhook 地址。
+      webhook: "https://open.feishu.cn/open-apis/bot/v2/hook/xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+
+      # 如果机器人开启了「签名校验」，把密钥填在这里；没开启就留空。
+      secret: ""
+
+      # 插件状态文件（用量、账号快照、告警冷却）。
+      # 相对路径基于 CLIProxyAPI 的工作目录。
+      state_file: "cpa-feishu-state.json"
+
+      # 本地保留多少天的用量。
+      retention_days: 14
+
+      daily_report:
+        enabled: true
+        # 每天几点推送。
+        time: "09:00"
+        timezone: "Asia/Shanghai"
+        # yesterday: 09:00 推送昨天的数据；today: 推送今天截至 09:00 的数据。
+        report_for: "yesterday"
+        # 当天没有请求时是否也发一条空日报。
+        report_empty: false
+        # 模型/账号/提供商排行展示数量。
+        top_n: 5
+
+      alerts:
+        enabled: true
+        # 账号被禁用、不可用、状态异常时推送。
+        auth_anomalies: true
+        # 账号进入冷却/重试等待时也推送（默认关闭，避免与连续失败告警重复）。
+        auth_cooling: false
+        # 同一账号 + 模型连续失败时推送。
+        request_failures: true
+        # 账号恢复时再推一条恢复通知。
+        auth_recovery: true
+        # 首次巡检时，已经存在的异常是否也推送。
+        notify_existing: true
+        # 多久调用一次 host.auth.list 巡检账号。
+        auth_check_interval: "5m"
+        # 连续失败阈值与统计窗口。
+        failure_threshold: 3
+        failure_window: "15m"
+        # 同一类告警的最小发送间隔。
+        cooldown: "30m"
+        # 触发失败告警的 HTTP 状态码。
+        status_codes: [401, 403, 429, 500, 502, 503, 504]
+        # 告警里是否附带截断后的上游响应摘要。
+        include_failure_body: true
+
+      log_level: "info"
