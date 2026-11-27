@@ -174,7 +174,15 @@ func (a *appState) authDisplayName(authKey string) string {
 }
 
 func failureStreakKey(rec usageRecord) string {
-	return usageProviderKey(rec) + "|" + usageAuthKey(rec) + "|" + usageModelKey(rec)
+	// Group by credential: an OAuth/API failure affects every model on the account.
+	return usageProviderKey(rec) + "|" + usageAuthKey(rec)
+}
+
+func failureBodyIsCooling(body string) bool {
+	if strings.TrimSpace(body) == "" {
+		return false
+	}
+	return containsAny(strings.ToLower(body), coolingKeywords)
 }
 
 func (a *appState) evaluateFailureLocked(cfg Config, rec usageRecord, now time.Time) []alertEvent {
@@ -185,7 +193,12 @@ func (a *appState) evaluateFailureLocked(cfg Config, rec usageRecord, now time.T
 	}
 
 	status := rec.Failure.StatusCode
-	if !cfg.statusAlerts(status) {
+	// 429 is rate limiting/cooldown, never a credential failure.
+	if status == 429 || !cfg.statusAlerts(status) {
+		return nil
+	}
+	// Some providers report throttling/quota with 401/403-like bodies; skip those too.
+	if failureBodyIsCooling(rec.Failure.Body) {
 		return nil
 	}
 
@@ -220,13 +233,13 @@ func (a *appState) evaluateFailureLocked(cfg Config, rec usageRecord, now time.T
 	}
 
 	ev := alertEvent{
-		Kind:     "request_failure",
-		Title:    "账号连续请求失败",
+		Kind:     "auth_failure",
+		Title:    "账号鉴权异常",
 		Template: "red",
 		Lines: []string{
 			fmt.Sprintf("**账号**：%s（%s）", streak.AuthName, streak.Provider),
-			fmt.Sprintf("**模型**：%s", streak.Model),
-			fmt.Sprintf("**状态码**：%d", streak.StatusCode),
+			fmt.Sprintf("**鉴权状态码**：%d", streak.StatusCode),
+			fmt.Sprintf("**最近模型**：%s", streak.Model),
 			fmt.Sprintf("**连续失败**：%d 次 / %s", streak.Count, humanDuration(cfg.failureWindow)),
 			fmt.Sprintf("**最近失败**：%s", now.In(cfg.location).Format("2006-01-02 15:04:05")),
 		},

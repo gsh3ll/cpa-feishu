@@ -10,7 +10,7 @@ import (
 const (
 	pluginID      = "cpa-feishu"
 	pluginName    = "CLIProxyAPI 飞书通知"
-	pluginVersion = "0.1.0"
+	pluginVersion = "0.1.1"
 	pluginAuthor  = "gsh3ll"
 	pluginRepo    = "https://github.com/gsh3ll/cpa-feishu"
 
@@ -88,7 +88,7 @@ func defaultConfig() Config {
 			FailureThreshold:   3,
 			FailureWindow:      "15m",
 			Cooldown:           "30m",
-			StatusCodes:        []int{401, 403, 429, 500, 502, 503, 504},
+			StatusCodes:        []int{401, 403},
 			IncludeFailureBody: true,
 		},
 	}
@@ -165,7 +165,7 @@ func parseDurationOr(raw string, fallback time.Duration) time.Duration {
 
 func normalizeStatusCodes(in []int) []int {
 	if len(in) == 0 {
-		return []int{401, 403, 429, 500, 502, 503, 504}
+		return []int{401, 403}
 	}
 	seen := make(map[int]bool, len(in))
 	out := make([]int, 0, len(in))
@@ -177,7 +177,7 @@ func normalizeStatusCodes(in []int) []int {
 		out = append(out, code)
 	}
 	if len(out) == 0 {
-		return []int{401, 403, 429, 500, 502, 503, 504}
+		return []int{401, 403}
 	}
 	return out
 }
@@ -228,16 +228,16 @@ func configFields() []configField {
 		{Name: "daily_report.report_empty", Type: "boolean", Default: false, Description: "没有请求时是否也发送空日报。"},
 		{Name: "daily_report.top_n", Type: "integer", Default: 5, Description: "日报中展示的模型/凭证排行数量。"},
 		{Name: "alerts.enabled", Type: "boolean", Default: true, Description: "是否启用异常推送。"},
-		{Name: "alerts.auth_anomalies", Type: "boolean", Default: true, Description: "凭证被禁用、不可用或状态异常时推送。"},
-		{Name: "alerts.auth_cooling", Type: "boolean", Default: false, Description: "凭证进入冷却/重试等待时也推送。"},
-		{Name: "alerts.request_failures", Type: "boolean", Default: true, Description: "同一凭证/模型连续失败时推送。"},
-		{Name: "alerts.auth_recovery", Type: "boolean", Default: true, Description: "凭证恢复时推送恢复通知。"},
+		{Name: "alerts.auth_anomalies", Type: "boolean", Default: true, Description: "OAuth/API 凭证鉴权异常时推送；限流、额度冷却不计入。"},
+		{Name: "alerts.auth_cooling", Type: "boolean", Default: false, Description: "凭证进入冷却/重试等待时也推送（默认关闭）。"},
+		{Name: "alerts.request_failures", Type: "boolean", Default: true, Description: "同一账号连续出现 401/403 时推送。"},
+		{Name: "alerts.auth_recovery", Type: "boolean", Default: true, Description: "凭证鉴权恢复时推送恢复通知。"},
 		{Name: "alerts.notify_existing", Type: "boolean", Default: true, Description: "首次巡检时是否推送已存在的异常。"},
 		{Name: "alerts.auth_check_interval", Type: "string", Default: "5m", Description: "凭证巡检间隔。"},
-		{Name: "alerts.failure_threshold", Type: "integer", Default: 3, Description: "连续失败多少次触发告警。"},
+		{Name: "alerts.failure_threshold", Type: "integer", Default: 3, Description: "连续鉴权失败多少次触发告警。"},
 		{Name: "alerts.failure_window", Type: "string", Default: "15m", Description: "连续失败统计窗口。"},
 		{Name: "alerts.cooldown", Type: "string", Default: "30m", Description: "同类告警的最小间隔。"},
-		{Name: "alerts.status_codes", Type: "array", Description: "触发失败告警的 HTTP 状态码列表。"},
+		{Name: "alerts.status_codes", Type: "array", Description: "触发鉴权失败告警的 HTTP 状态码，默认 [401, 403]；429/限流与 5xx 默认不告警。"},
 		{Name: "alerts.include_failure_body", Type: "boolean", Default: true, Description: "告警中是否附带截断后的失败响应。"},
 		{Name: "log_level", Type: "enum", Default: "info", EnumValues: []string{"debug", "info", "warn", "error"}, Description: "插件日志级别。"},
 	}

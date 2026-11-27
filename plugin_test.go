@@ -43,8 +43,15 @@ func testUsage(provider, auth, model string, failed bool, status int) usageRecor
 		},
 	}
 	if failed {
+		body := "request failed"
+		switch status {
+		case 401, 403:
+			body = "unauthorized\ninvalid token"
+		case 429:
+			body = "rate limited\nplease retry later"
+		}
 		rec.Failed = true
-		rec.Failure = usageFailure{StatusCode: status, Body: "rate limited\nplease retry later"}
+		rec.Failure = usageFailure{StatusCode: status, Body: body}
 	}
 	return rec
 }
@@ -59,7 +66,7 @@ daily_report:
   timezone: "UTC"
 alerts:
   failure_threshold: 5
-  status_codes: [429, 500, 500, 999]
+  status_codes: [401, 500, 500, 999]
 `)
 
 	if !cfg.dailyEnabled() {
@@ -75,7 +82,7 @@ alerts:
 		t.Fatalf("threshold = %d, want 5", cfg.Alerts.FailureThreshold)
 	}
 	if len(cfg.Alerts.StatusCodes) != 2 {
-		t.Fatalf("status codes = %v, want deduplicated [429 500]", cfg.Alerts.StatusCodes)
+		t.Fatalf("status codes = %v, want deduplicated [401 500]", cfg.Alerts.StatusCodes)
 	}
 	if cfg.StateFile != "cpa-feishu-state.json" {
 		t.Fatalf("state file = %q", cfg.StateFile)
@@ -146,12 +153,12 @@ alerts:
   failure_threshold: 3
   failure_window: "15m"
   cooldown: "30m"
-  status_codes: [429]
+  status_codes: [401]
 `)
 	a := testApp(t, cfg)
 	a.state.AuthLabels["auth-1"] = "codex-main"
 	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
-	rec := testUsage("codex", "auth-1", "gpt-5.5", true, 429)
+	rec := testUsage("codex", "auth-1", "gpt-5.5", true, 401)
 
 	var events []alertEvent
 	for i := 0; i < 3; i++ {
@@ -183,12 +190,53 @@ func TestFailureAlertIgnoresUnlistedStatus(t *testing.T) {
 	cfg := testConfig(t, `
 alerts:
   failure_threshold: 1
-  status_codes: [429]
+  status_codes: [401]
 `)
 	a := testApp(t, cfg)
 	rec := testUsage("codex", "auth-1", "gpt-5.5", true, 404)
 	if events := a.evaluateFailureLocked(cfg, rec, time.Now()); len(events) != 0 {
 		t.Fatalf("404 should not alert: %+v", events)
+	}
+}
+
+func TestRateLimitNeverAlerts(t *testing.T) {
+	cfg := testConfig(t, `
+alerts:
+  failure_threshold: 1
+  status_codes: [401, 403, 429]
+`)
+	a := testApp(t, cfg)
+	now := time.Now()
+	rec := testUsage("codex", "auth-1", "gpt-5.5", true, 429)
+	for i := 0; i < 5; i++ {
+		if events := a.evaluateFailureLocked(cfg, rec, now); len(events) != 0 {
+			t.Fatalf("429 must never alert: %+v", events)
+		}
+	}
+
+	quota := testUsage("codex", "auth-1", "gpt-5.5", true, 403)
+	quota.Failure.Body = `{"error":{"type":"insufficient_quota","message":"quota exceeded"}}`
+	if events := a.evaluateFailureLocked(cfg, quota, now); len(events) != 0 {
+		t.Fatalf("quota body must not alert: %+v", events)
+	}
+}
+
+func TestAuthFailureGroupsByAccount(t *testing.T) {
+	cfg := testConfig(t, `
+alerts:
+  failure_threshold: 3
+  status_codes: [401]
+`)
+	a := testApp(t, cfg)
+	now := time.Now()
+	first := testUsage("codex", "auth-1", "gpt-5.5", true, 401)
+	second := testUsage("codex", "auth-1", "gpt-5.1", true, 401)
+	var events []alertEvent
+	events = append(events, a.evaluateFailureLocked(cfg, first, now)...)
+	events = append(events, a.evaluateFailureLocked(cfg, second, now)...)
+	events = append(events, a.evaluateFailureLocked(cfg, first, now)...)
+	if len(events) != 1 {
+		t.Fatalf("events = %d, want 1 account-level alert", len(events))
 	}
 }
 
@@ -244,7 +292,7 @@ alerts:
   notify_existing: false
 `)
 	a := testApp(t, cfg)
-	entry := authFileEntry{ID: "id-1", AuthIndex: "auth-1", Name: "x", Provider: "codex", Disabled: true}
+	entry := authFileEntry{ID: "id-1", AuthIndex: "auth-1", Name: "x", Provider: "codex", Status: "disabled", Disabled: true, StatusMessage: "disabled (invalid grant)"}
 	a.mu.Lock()
 	events := a.evaluateAuthsLocked(cfg, []authFileEntry{entry}, time.Now(), false)
 	a.mu.Unlock()
@@ -253,6 +301,76 @@ alerts:
 	}
 	if _, ok := a.state.Auths["id-1"]; !ok {
 		t.Fatal("auth snapshot should still be recorded")
+	}
+}
+
+func TestAuthCoolingDoesNotAlert(t *testing.T) {
+	cfg := testConfig(t, "")
+	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
+	cases := []authFileEntry{
+		{ID: "id-1", AuthIndex: "auth-1", Name: "a", Provider: "claude", Status: "error", Unavailable: true, NextRetryAfter: now.Add(10 * time.Minute), StatusMessage: "cooldown"},
+		{ID: "id-2", AuthIndex: "auth-2", Name: "b", Provider: "codex", Status: "error", Unavailable: true, NextRetryAfter: now.Add(10 * time.Minute), StatusMessage: "rate limit exceeded"},
+		{ID: "id-3", AuthIndex: "auth-3", Name: "c", Provider: "gemini", Status: "error", Unavailable: true, StatusMessage: "insufficient_quota"},
+	}
+	for _, entry := range cases {
+		a := testApp(t, cfg)
+		a.mu.Lock()
+		events := a.evaluateAuthsLocked(cfg, []authFileEntry{entry}, now, false)
+		snap := a.state.Auths[entry.ID]
+		a.mu.Unlock()
+		if len(events) != 0 {
+			t.Fatalf("cooling entry %s should not alert: %+v", entry.ID, events)
+		}
+		if !snap.Cooling {
+			t.Fatalf("entry %s should be marked cooling", entry.ID)
+		}
+		if snap.Problem {
+			t.Fatalf("entry %s should not be marked problem", entry.ID)
+		}
+	}
+}
+
+func TestAuthCoolingOptIn(t *testing.T) {
+	cfg := testConfig(t, `
+alerts:
+  auth_cooling: true
+`)
+	a := testApp(t, cfg)
+	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
+	entry := authFileEntry{ID: "id-1", AuthIndex: "auth-1", Name: "a", Provider: "claude", Status: "error", Unavailable: true, NextRetryAfter: now.Add(10 * time.Minute), StatusMessage: "cooldown"}
+	a.mu.Lock()
+	events := a.evaluateAuthsLocked(cfg, []authFileEntry{entry}, now, false)
+	a.mu.Unlock()
+	if len(events) != 1 || events[0].Kind != "auth_anomaly" {
+		t.Fatalf("auth_cooling opt-in events = %+v", events)
+	}
+}
+
+func TestOperatorDisabledDoesNotAlert(t *testing.T) {
+	cfg := testConfig(t, "")
+	a := testApp(t, cfg)
+	entry := authFileEntry{ID: "id-1", AuthIndex: "auth-1", Name: "a", Provider: "claude", Status: "disabled", Disabled: true, StatusMessage: "disabled"}
+	a.mu.Lock()
+	events := a.evaluateAuthsLocked(cfg, []authFileEntry{entry}, time.Now(), false)
+	snap := a.state.Auths["id-1"]
+	a.mu.Unlock()
+	if len(events) != 0 {
+		t.Fatalf("operator disable should not alert: %+v", events)
+	}
+	if snap.Problem {
+		t.Fatal("operator disable should not be marked as a problem")
+	}
+}
+
+func TestInvalidGrantDisabledAlerts(t *testing.T) {
+	cfg := testConfig(t, "")
+	a := testApp(t, cfg)
+	entry := authFileEntry{ID: "id-1", AuthIndex: "auth-1", Name: "a", Provider: "claude", Status: "disabled", Disabled: true, StatusMessage: "disabled (invalid grant)"}
+	a.mu.Lock()
+	events := a.evaluateAuthsLocked(cfg, []authFileEntry{entry}, time.Now(), false)
+	a.mu.Unlock()
+	if len(events) != 1 || events[0].Kind != "auth_anomaly" {
+		t.Fatalf("invalid_grant disabled events = %+v", events)
 	}
 }
 

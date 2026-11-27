@@ -74,27 +74,159 @@ func authEntryProvider(entry authFileEntry) string {
 
 func badAuthStatus(status string) bool {
 	switch strings.ToLower(strings.TrimSpace(status)) {
-	case "", "active", "ready", "ok", "healthy", "valid":
+	case "", "active", "ready", "ok", "healthy", "valid", "refreshing":
 		return false
 	default:
 		return true
 	}
 }
 
-func authProblem(entry authFileEntry, now time.Time, allowCooling bool) string {
-	if entry.Disabled {
-		return "凭证已被禁用"
+var strongAuthFailureKeywords = []string{
+	"unauthorized",
+	"invalid_grant",
+	"invalid grant",
+	"invalid_client",
+	"invalid client",
+	"refresh token",
+	"refresh_token",
+	"token revoked",
+	"token expired",
+	"expired token",
+	"invalid token",
+	"authentication failed",
+	"authentication error",
+	"deactivated",
+	"account suspended",
+	"sign in again",
+	"re-authenticate",
+	"reauth",
+}
+
+var weakAuthFailureKeywords = []string{
+	"401",
+	"403",
+	"forbidden",
+	"permission denied",
+	"invalid api key",
+	"api key invalid",
+	"incorrect api key",
+	"key invalid",
+	"credential invalid",
+}
+
+var coolingKeywords = []string{
+	"cooldown",
+	"cool down",
+	"rate limit",
+	"rate_limit",
+	"ratelimit",
+	"429",
+	"too many requests",
+	"quota",
+	"insufficient_quota",
+	"resource_exhausted",
+	"exhausted",
+	"billing",
+	"overloaded",
+	"capacity",
+	"temporarily",
+	"retry after",
+	"try again later",
+	"timeout",
+	"deadline exceeded",
+	"connection reset",
+	"network error",
+	"server error",
+	"service unavailable",
+	"bad gateway",
+}
+
+func containsAny(text string, keywords []string) bool {
+	for _, keyword := range keywords {
+		if strings.Contains(text, keyword) {
+			return true
+		}
 	}
-	if entry.Unavailable {
-		return "凭证当前不可用"
+	return false
+}
+
+// classifyAuthMessage separates real credential failures from transient
+// rate-limit/quota cooldowns based on the host status message.
+func classifyAuthMessage(message string) (authFailure bool, cooling bool) {
+	if message == "" {
+		return false, false
 	}
-	if badAuthStatus(entry.Status) {
+	cooling = containsAny(message, coolingKeywords)
+	strong := containsAny(message, strongAuthFailureKeywords)
+	weak := containsAny(message, weakAuthFailureKeywords)
+	if strong {
+		return true, cooling
+	}
+	if weak && !cooling {
+		return true, false
+	}
+	return false, cooling
+}
+
+type authAssessment struct {
+	Problem string
+	Cooling bool
+}
+
+// assessAuth only reports OAuth/API credential problems. Pure rate-limit or
+// quota cooldowns are never reported unless auth_cooling is explicitly enabled.
+func assessAuth(entry authFileEntry, now time.Time, allowCooling bool) authAssessment {
+	message := strings.ToLower(strings.TrimSpace(entry.StatusMessage))
+	status := strings.ToLower(strings.TrimSpace(entry.Status))
+	authFailure, coolingByMessage := classifyAuthMessage(message)
+	cooling := coolingByMessage || entry.NextRetryAfter.After(now)
+	disabled := entry.Disabled || status == "disabled"
+
+	if disabled {
+		if authFailure {
+			return authAssessment{Problem: authProblemText(entry), Cooling: cooling}
+		}
+		// Operator-disabled credentials are intentional, not an OAuth/API failure.
+		return authAssessment{Cooling: cooling}
+	}
+	if authFailure {
+		return authAssessment{Problem: authProblemText(entry), Cooling: cooling}
+	}
+	if cooling {
+		if allowCooling {
+			return authAssessment{Problem: "凭证处于冷却/重试等待", Cooling: true}
+		}
+		return authAssessment{Cooling: true}
+	}
+	if entry.Unavailable || status == "error" || badAuthStatus(status) {
+		return authAssessment{Problem: authProblemText(entry)}
+	}
+	return authAssessment{}
+}
+
+func authProblemText(entry authFileEntry) string {
+	message := strings.ToLower(strings.TrimSpace(entry.StatusMessage))
+	switch {
+	case containsAny(message, []string{"invalid_grant", "invalid grant"}):
+		return "OAuth 授权已失效（invalid_grant）"
+	case containsAny(message, []string{"refresh token", "refresh_token"}):
+		return "OAuth 刷新令牌失效"
+	case strings.Contains(message, "unauthorized"):
+		return "凭证鉴权失败（unauthorized）"
+	case containsAny(message, []string{"invalid api key", "api key invalid", "incorrect api key", "key invalid"}):
+		return "API Key 无效"
+	case strings.Contains(message, "revoked"):
+		return "凭证已被撤销"
+	case containsAny(message, []string{"token expired", "expired token"}):
+		return "凭证已过期"
+	}
+	if strings.TrimSpace(entry.StatusMessage) != "" {
+		return "凭证异常：" + truncateBody(entry.StatusMessage, 160)
+	}
+	if strings.TrimSpace(entry.Status) != "" {
 		return "凭证状态异常（" + strings.TrimSpace(entry.Status) + "）"
 	}
-	if allowCooling && entry.NextRetryAfter.After(now) {
-		return "凭证处于冷却/重试等待"
-	}
-	return ""
+	return "OAuth/API 凭证异常"
 }
 
 func (a *appState) checkAuth(cfg Config, now time.Time, force bool) ([]alertEvent, error) {
@@ -148,6 +280,7 @@ func (a *appState) evaluateAuthsLocked(cfg Config, entries []authFileEntry, now 
 			a.state.AuthLabels[entry.ID] = display
 		}
 
+		assessment := assessAuth(entry, now, cfg.authCoolingEnabled())
 		snap := AuthSnap{
 			Name:           display,
 			Provider:       provider,
@@ -155,30 +288,30 @@ func (a *appState) evaluateAuthsLocked(cfg Config, entries []authFileEntry, now 
 			StatusMessage:  strings.TrimSpace(entry.StatusMessage),
 			Disabled:       entry.Disabled,
 			Unavailable:    entry.Unavailable,
-			Cooling:        entry.NextRetryAfter.After(now),
+			Cooling:        assessment.Cooling,
+			Problem:        assessment.Problem != "",
+			ProblemText:    assessment.Problem,
 			NextRetryAfter: entry.NextRetryAfter,
 			Email:          entry.Email,
 		}
 		prev, existed := a.state.Auths[key]
-		problem := authProblem(entry, now, cfg.authCoolingEnabled())
+		problem := assessment.Problem
 
 		if problem != "" {
-			changed := !existed ||
-				prev.Disabled != snap.Disabled ||
-				prev.Unavailable != snap.Unavailable ||
-				prev.Status != snap.Status ||
-				prev.Cooling != snap.Cooling
+			// Alert on entering an auth problem, not on every retry/cooldown flap.
+			changed := !existed || !prev.Problem
 			if !force && !existed && !cfg.notifyExisting() {
 				changed = false
 			}
 			if (force || changed) && a.allowAlertLocked("auth:"+key, cfg.cooldown, now) {
 				events = append(events, authAnomalyEvent(entry, display, provider, problem, now, cfg.location))
 			}
-		} else if existed && (prev.Disabled || prev.Unavailable || badAuthStatus(prev.Status)) {
+		} else if existed && prev.Problem && !assessment.Cooling &&
+			!entry.Disabled && !entry.Unavailable && !badAuthStatus(entry.Status) {
 			if cfg.authRecoveryEnabled() && a.allowAlertLocked("recovery:"+key, cfg.cooldown, now) {
 				events = append(events, alertEvent{
 					Kind:     "auth_recovery",
-					Title:    "账号已恢复",
+					Title:    "账号鉴权已恢复",
 					Template: "green",
 					Lines: []string{
 						fmt.Sprintf("**账号**：%s", display),
@@ -233,7 +366,7 @@ func authAnomalyEvent(entry authFileEntry, display, provider, problem string, no
 
 	return alertEvent{
 		Kind:     "auth_anomaly",
-		Title:    "账号异常提醒",
+		Title:    "账号鉴权异常",
 		Template: "red",
 		Lines:    lines,
 	}

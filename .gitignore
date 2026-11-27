@@ -7,3 +7,4 @@ plugins/
 cpa-feishu-state.json
 cpa-feishu-state.json.*
 .DS_Store
+/cpa-feishu

@@ -258,12 +258,13 @@ const resourcePageHTML = `<!doctype html>
       var state = 'ok';
       var label = auth.status || 'unknown';
       if (auth.disabled) { state = 'bad'; label = '已禁用'; }
-      else if (auth.unavailable) { state = 'bad'; label = '不可用'; }
+      else if (auth.problem) { state = 'bad'; label = '鉴权异常'; }
       else if (auth.cooling) { state = 'warn'; label = '冷却中'; }
+      else if (auth.unavailable) { state = 'bad'; label = '不可用'; }
       else if (label !== 'active' && label !== 'unknown') { state = 'warn'; }
       stateCell.appendChild(el('span', 'tag ' + state, label));
       tr.appendChild(stateCell);
-      var detail = auth.status_message || '';
+      var detail = auth.problem_text || auth.status_message || '';
       if (auth.next_retry_after) detail = (detail ? detail + ' · ' : '') + '下次重试 ' + auth.next_retry_after;
       tr.appendChild(el('td', 'muted', detail || '-'));
       table.appendChild(tr);

@@ -35,11 +35,11 @@ plugins:
 
       alerts:
         enabled: true
-        # 账号被禁用、不可用、状态异常时推送。
+        # 只在 OAuth/API 凭证真正失效时推送；429、配额、限流冷却不推送。
         auth_anomalies: true
-        # 账号进入冷却/重试等待时也推送（默认关闭，避免与连续失败告警重复）。
+        # 如果连冷却/重试等待也要推送，改成 true（默认关闭）。
         auth_cooling: false
-        # 同一账号 + 模型连续失败时推送。
+        # 同一账号连续鉴权失败（401/403）时推送，按账号聚合。
         request_failures: true
         # 账号恢复时再推一条恢复通知。
         auth_recovery: true
@@ -52,8 +52,8 @@ plugins:
         failure_window: "15m"
         # 同一类告警的最小发送间隔。
         cooldown: "30m"
-        # 触发失败告警的 HTTP 状态码。
-        status_codes: [401, 403, 429, 500, 502, 503, 504]
+        # 触发鉴权告警的 HTTP 状态码。429 永远忽略，5xx 默认不告警。
+        status_codes: [401, 403]
         # 告警里是否附带截断后的上游响应摘要。
         include_failure_body: true
 

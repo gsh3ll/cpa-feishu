@@ -274,6 +274,8 @@ type authStatus struct {
 	Disabled       bool   `json:"disabled"`
 	Unavailable    bool   `json:"unavailable"`
 	Cooling        bool   `json:"cooling"`
+	Problem        bool   `json:"problem"`
+	ProblemText    string `json:"problem_text,omitempty"`
 	NextRetryAfter string `json:"next_retry_after,omitempty"`
 }
 
@@ -316,6 +318,8 @@ func (a *appState) statusSnapshot(now time.Time) pluginStatusResponse {
 			Disabled:      snap.Disabled,
 			Unavailable:   snap.Unavailable,
 			Cooling:       snap.Cooling,
+			Problem:       snap.Problem,
+			ProblemText:   snap.ProblemText,
 		}
 		if !snap.NextRetryAfter.IsZero() && snap.Cooling {
 			item.NextRetryAfter = snap.NextRetryAfter.In(cfg.location).Format("2006-01-02 15:04:05")

@@ -58,6 +58,8 @@ type AuthSnap struct {
 	Disabled       bool      `json:"disabled"`
 	Unavailable    bool      `json:"unavailable"`
 	Cooling        bool      `json:"cooling"`
+	Problem        bool      `json:"problem"`
+	ProblemText    string    `json:"problem_text,omitempty"`
 	NextRetryAfter time.Time `json:"next_retry_after,omitempty"`
 	Email          string    `json:"email,omitempty"`
 }

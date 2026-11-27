@@ -24,23 +24,33 @@ CLIProxyAPI 原生动态库插件：把 **每日用量日报** 和 **账号异�
 
 默认在 `09:00` 推送**昨天**的数据（按 `Asia/Shanghai` 计算）。日报时间点和目标日期会写入状态文件，服务重启后不会重复发送。
 
-### 账号异常推送
+### 鉴权异常推送
+
+只推送 **OAuth / API 凭证真正失效** 的情况，普通限流和冷却不打扰。
 
 **账号巡检**（默认每 5 分钟）：
 
-- 账号被禁用
-- 账号当前不可用
-- 账号状态异常（非 `active`）
-- 账号进入冷却 / 重试等待（可选，默认关闭）
+- OAuth 授权失效：`invalid_grant`、refresh token 失效、`unauthorized`
+- API Key 无效、被撤销或过期
+- 凭证进入 `error` 状态且不是限流/配额冷却
+- `invalid_grant` 导致的凭证禁用
 - 账号恢复（可选）
 - 账号从宿主列表消失（被移除）
 
-**连续请求失败**：
+以下情况 **不会** 推送：
 
-- 同一 `提供商 + 账号 + 模型` 在统计窗口内连续失败达到阈值
-- 仅对配置的状态码生效（默认 `401/403/429/5xx`）
-- 成功后自动清零
-- 同类告警有冷却时间，避免刷屏
+- HTTP `429` / `too many requests`
+- quota、billing、rate limit、capacity、cooldown
+- 管理员手动禁用（状态说明只是 `disabled`）
+- 如果确实想接收冷却通知，可显式打开 `alerts.auth_cooling`
+
+**鉴权失败**：
+
+- 同一 `提供商 + 账号` 在统计窗口内连续返回 `401/403` 达到阈值
+- 按账号聚合，同一账号不同模型不会拆成多张卡片
+- `429` 一律忽略；`401/403` 响应体里明显是 quota/rate limit 的也忽略
+- 默认只统计 `401/403`；需要时可自行扩展 `status_codes`
+- 成功后自动清零，同类告警有冷却时间
 
 ## 构建
 
@@ -103,7 +113,7 @@ plugins:
         failure_threshold: 3
         failure_window: "15m"
         cooldown: "30m"
-        status_codes: [401, 403, 429, 500, 502, 503, 504]
+        status_codes: [401, 403]
 ```
 
 完整字段说明：
@@ -121,8 +131,8 @@ plugins:
 | `daily_report.report_empty` | `false` | 无请求时是否发空日报 |
 | `daily_report.top_n` | `5` | 排行数量 |
 | `alerts.enabled` | `true` | 是否启用异常推送 |
-| `alerts.auth_anomalies` | `true` | 账号状态异常推送 |
-| `alerts.auth_cooling` | `false` | 账号冷却/重试等待推送 |
+| `alerts.auth_anomalies` | `true` | OAuth/API 鉴权异常推送，不含限流冷却 |
+| `alerts.auth_cooling` | `false` | 账号冷却/重试等待推送（默认关闭） |
 | `alerts.request_failures` | `true` | 连续失败推送 |
 | `alerts.auth_recovery` | `true` | 账号恢复推送 |
 | `alerts.notify_existing` | `true` | 首次巡检是否推送已有异常 |
@@ -130,7 +140,7 @@ plugins:
 | `alerts.failure_threshold` | `3` | 连续失败阈值 |
 | `alerts.failure_window` | `15m` | 连续失败统计窗口 |
 | `alerts.cooldown` | `30m` | 同类告警冷却 |
-| `alerts.status_codes` | `[401,403,429,500,502,503,504]` | 触发失败告警的状态码 |
+| `alerts.status_codes` | `[401,403]` | 触发鉴权失败告警的状态码，429 始终忽略 |
 | `alerts.include_failure_body` | `true` | 告警附带失败响应摘要 |
 | `log_level` | `info` | `debug` / `info` / `warn` / `error` |
 
